@@ -1,4 +1,4 @@
-const CACHE_NAME = 'arummanis-pos-v86';
+const CACHE_NAME = 'arummanis-pos-v87';
 const ASSETS_TO_CACHE = [
     './',
     './index.html',

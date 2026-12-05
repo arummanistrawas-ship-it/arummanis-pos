@@ -53,6 +53,32 @@ const playBeep = () => {
     }
 };
 
+// Bunyi "berhasil" dua nada naik — penanda item hasil suara ketemu di daftar
+const playSuccessChime = () => {
+    try {
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContext) return;
+        const ctx = new AudioContext();
+        const notes = [880, 1320]; // dua nada naik (A5 → E6)
+        notes.forEach((freq, i) => {
+            const t = ctx.currentTime + i * 0.1;
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.connect(gain); gain.connect(ctx.destination);
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(freq, t);
+            gain.gain.setValueAtTime(0.0001, t);
+            gain.gain.exponentialRampToValueAtTime(0.6, t + 0.01);
+            gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
+            osc.start(t);
+            osc.stop(t + 0.13);
+        });
+        if ("vibrate" in navigator) navigator.vibrate(60);
+    } catch (e) {
+        console.error("Gagal memutar bunyi berhasil:", e);
+    }
+};
+
 // Konversi Tanggal dari Format Sheet (DD/MM/YYYY) ke Format Date Picker (YYYY-MM-DD)
 const convertDateToPickerFormat = (dateStr) => {
     if (!dateStr) return '';
@@ -942,6 +968,7 @@ const app = {
         // 1 cocok & yakin → langsung masuk. Kalau fuzzy (tidak yakin) → minta konfirmasi lewat dialog.
         if (matches.length === 1 && confident) {
             this.addToCartQty(matches[0], parsed.qty);
+            playSuccessChime(); // penanda suara: item ketemu di daftar
             Swal.fire({ toast: true, position: 'top-end', icon: 'success', title: `🎤 ${matches[0].Nama_Camilan} ×${parsed.qty}`, showConfirmButton: false, timer: 1800 });
             return;
         }
@@ -965,6 +992,7 @@ const app = {
                         const i = parseInt(btn.getAttribute('data-i'), 10);
                         Swal.close();
                         this.addToCartQty(matches[i], qty);
+                        playSuccessChime(); // penanda suara: item dipilih & masuk keranjang
                         Swal.fire({ toast: true, position: 'top-end', icon: 'success', title: `🎤 ${matches[i].Nama_Camilan} ×${qty}`, showConfirmButton: false, timer: 1600 });
                     });
                 });
