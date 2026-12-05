@@ -205,6 +205,37 @@ function matchProductSearch(p, query) {
     return false;
 }
 
+// ===== Helper parsing perintah suara (Input Suara / Voice) =====
+// Ubah satu kata angka Indonesia (unit 0-9) jadi angka
+function _voiceWordUnit(w) {
+    const m = { nol: 0, satu: 1, dua: 2, tiga: 3, empat: 4, lima: 5, enam: 6, tujuh: 7, delapan: 8, sembilan: 9 };
+    return Object.prototype.hasOwnProperty.call(m, w) ? m[w] : undefined;
+}
+// Parse kumpulan kata jadi 1 bilangan (dukung 0-99 + seratus). Return null bila bukan angka.
+function _voiceParseNumber(tokens) {
+    if (!tokens.length) return null;
+    const j = tokens.join(' ');
+    const specials = { sepuluh: 10, sebelas: 11, seratus: 100, seribu: 1000 };
+    if (specials[j] !== undefined) return specials[j];
+    if (tokens.length === 1 && /^\d+$/.test(tokens[0])) return parseInt(tokens[0], 10);
+    if (tokens.length === 1) { const u = _voiceWordUnit(tokens[0]); return u !== undefined ? u : null; }
+    if (tokens.length === 2 && tokens[1] === 'belas') { const u = _voiceWordUnit(tokens[0]); if (u >= 2 && u <= 9) return 10 + u; }
+    if (tokens.length === 2 && tokens[1] === 'puluh') { const u = _voiceWordUnit(tokens[0]); if (u >= 2 && u <= 9) return u * 10; }
+    if (tokens.length === 3 && tokens[1] === 'puluh') { const t = _voiceWordUnit(tokens[0]); const u = _voiceWordUnit(tokens[2]); if (t >= 2 && t <= 9 && u >= 1 && u <= 9) return t * 10 + u; }
+    return null;
+}
+// Pisahkan jumlah (di akhir kalimat) dari nama produk (di depan). Default qty 1.
+function _voiceExtractQty(tokens) {
+    for (let take = Math.min(3, tokens.length); take >= 1; take--) {
+        const cand = tokens.slice(tokens.length - take);
+        const val = _voiceParseNumber(cand);
+        if (val !== null && val > 0 && (tokens.length - take) >= 1) {
+            return { qty: val, nameTokens: tokens.slice(0, tokens.length - take) };
+        }
+    }
+    return { qty: 1, nameTokens: tokens };
+}
+
 const app = {
     state: {
         products: [],
@@ -513,7 +544,8 @@ const app = {
     bindEvents: function() {
         document.getElementById('toggleCameraBtn').addEventListener('click', () => this.toggleScanner());
         document.getElementById('addManualBtn').addEventListener('click', () => this.handleManualAdd());
-        
+        this.initVoice();
+
         const manualInput = document.getElementById('manualBarcode');
         const suggestionsBox = document.getElementById('searchSuggestions');
 
@@ -674,6 +706,162 @@ const app = {
                 confirmButtonText: 'OK'
             });
         }
+    },
+
+    // ===== Input Suara (Voice): ucap "Nama Produk Jumlah" → tambah ke keranjang =====
+    initVoice: function() {
+        const btn = document.getElementById('voiceAddBtn');
+        if (!btn) return;
+        const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SR) { btn.classList.add('hidden'); return; } // browser tak dukung → sembunyikan
+        btn.classList.remove('hidden');
+        btn.addEventListener('click', () => this.startVoice());
+    },
+
+    startVoice: function() {
+        const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SR) { Swal.fire('Tidak Didukung', 'Browser ini tidak mendukung input suara. Gunakan Chrome di Android.', 'warning'); return; }
+        if (!navigator.onLine) {
+            Swal.fire({ toast: true, position: 'top-end', icon: 'warning', title: 'Input suara perlu internet. Ketik manual saja.', showConfirmButton: false, timer: 2500 });
+            return;
+        }
+        if (this._voiceRunning) { try { this._voiceRec && this._voiceRec.stop(); } catch (e) {} return; }
+
+        const btn = document.getElementById('voiceAddBtn');
+        const rec = new SR();
+        rec.lang = 'id-ID';
+        rec.interimResults = false;
+        rec.maxAlternatives = 4;
+        rec.continuous = false;
+        this._voiceRec = rec;
+        this._voiceRunning = true;
+        if (btn) { btn.classList.add('btn-primary'); btn.classList.remove('btn-secondary'); btn.innerHTML = '<i class="fas fa-circle" style="color:#fff;animation:pulse 1s infinite;"></i>'; }
+
+        rec.onresult = (e) => {
+            const alts = [];
+            const res = e.results[0];
+            for (let i = 0; i < res.length; i++) { if (res[i] && res[i].transcript) alts.push(res[i].transcript); }
+            if (alts.length) this.handleVoiceResult(alts);
+        };
+        rec.onerror = (e) => {
+            let msg = 'Gagal menangkap suara.';
+            if (e.error === 'not-allowed' || e.error === 'service-not-allowed') msg = 'Izin mikrofon ditolak. Aktifkan izin mic di browser.';
+            else if (e.error === 'no-speech') msg = 'Tidak ada suara terdengar. Coba lagi.';
+            else if (e.error === 'network') msg = 'Input suara perlu internet.';
+            else if (e.error === 'aborted') return; // dibatalkan, diam saja
+            Swal.fire({ toast: true, position: 'top-end', icon: 'info', title: msg, showConfirmButton: false, timer: 2800 });
+        };
+        rec.onend = () => {
+            this._voiceRunning = false;
+            if (btn) { btn.classList.remove('btn-primary'); btn.classList.add('btn-secondary'); btn.innerHTML = '<i class="fas fa-microphone"></i>'; }
+        };
+        try { rec.start(); } catch (e) { this._voiceRunning = false; }
+    },
+
+    // Ubah 1 transkrip jadi {qty, nameText}
+    parseVoiceCommand: function(raw) {
+        let text = (raw || '').toLowerCase().trim().replace(/[.,!?]/g, ' ').replace(/\s+/g, ' ').trim();
+        let tokens = text.split(' ').filter(Boolean);
+        const leadVerbs = new Set(['tambah', 'tambahkan', 'beli', 'kasih', 'tolong', 'mau', 'minta', 'ambil']);
+        while (tokens.length > 1 && leadVerbs.has(tokens[0])) tokens.shift();
+        const unitNouns = new Set(['pcs', 'buah', 'biji', 'bungkus', 'pak', 'pack', 'item', 'potong', 'kotak', 'box', 'bal', 'ekor', 'lembar']);
+        while (tokens.length > 1 && unitNouns.has(tokens[tokens.length - 1])) tokens.pop();
+        const { qty, nameTokens } = _voiceExtractQty(tokens);
+        return { qty: qty, nameText: nameTokens.join(' ') };
+    },
+
+    // Cari produk cocok dari teks nama (bertingkat: persis → mengandung → tumpang-tindih kata)
+    findVoiceMatches: function(nameText) {
+        const q = (nameText || '').toLowerCase().trim();
+        if (!q) return [];
+        const products = this.state.products || [];
+        const exact = products.filter(p => (p.Nama_Camilan || '').toLowerCase().trim() === q);
+        if (exact.length) return exact;
+        const contains = products.filter(p => matchProductSearch(p, q));
+        if (contains.length) return contains;
+        const words = q.split(/\s+/).filter(w => w.length >= 3);
+        if (words.length) {
+            const scored = products.map(p => {
+                const name = (p.Nama_Camilan || '').toLowerCase();
+                let score = 0; words.forEach(w => { if (name.includes(w)) score++; });
+                return { p: p, score: score };
+            }).filter(x => x.score > 0).sort((a, b) => b.score - a.score);
+            if (scored.length) {
+                const top = scored[0].score;
+                return scored.filter(x => x.score === top).map(x => x.p);
+            }
+        }
+        return [];
+    },
+
+    handleVoiceResult: function(alts) {
+        let parsed = null, matches = [], heard = alts[0] || '';
+        for (const raw of alts) {
+            const pc = this.parseVoiceCommand(raw);
+            const m = this.findVoiceMatches(pc.nameText);
+            if (m.length) { parsed = pc; matches = m; heard = raw; break; }
+        }
+
+        if (!matches.length) {
+            // Opsi B: isi kolom pencarian dengan teks terdengar, lanjut ketik/cari manual
+            const pc = this.parseVoiceCommand(alts[0] || '');
+            const fill = pc.nameText || (alts[0] || '');
+            const manualInput = document.getElementById('manualBarcode');
+            if (manualInput) {
+                manualInput.value = fill;
+                manualInput.focus();
+                if (fill) this.renderSearchSuggestions(fill.toLowerCase());
+            }
+            Swal.fire({ toast: true, position: 'top-end', icon: 'info', title: `Terdengar: "${alts[0] || ''}" — tak cocok, lanjut cari manual`, showConfirmButton: false, timer: 3500 });
+            return;
+        }
+
+        if (matches.length === 1) {
+            this.addToCartQty(matches[0], parsed.qty);
+            Swal.fire({ toast: true, position: 'top-end', icon: 'success', title: `🎤 ${matches[0].Nama_Camilan} ×${parsed.qty}`, showConfirmButton: false, timer: 1800 });
+            return;
+        }
+        this.showVoiceChooser(matches, parsed.qty, heard);
+    },
+
+    showVoiceChooser: function(matches, qty, heard) {
+        const opts = matches.slice(0, 6).map((p, i) =>
+            `<button class="swal-voice-opt" data-i="${i}" style="display:block;width:100%;text-align:left;margin:5px 0;padding:10px 12px;border:1px solid #e2e8f0;border-radius:8px;background:#fff;cursor:pointer;">
+                <b>${p.Nama_Camilan}</b><br><span style="color:#64748b;font-size:0.82rem;">Stok: ${p.Stok} · ${formatRupiah(p.Harga)}</span>
+            </button>`).join('');
+        Swal.fire({
+            title: `Pilih produk ×${qty}`,
+            html: `<div style="font-size:0.8rem;color:#64748b;margin-bottom:8px;">Terdengar: "${heard}"</div>${opts}`,
+            showConfirmButton: false,
+            showCancelButton: true,
+            cancelButtonText: 'Batal',
+            didOpen: () => {
+                document.querySelectorAll('.swal-voice-opt').forEach(btn => {
+                    btn.addEventListener('click', () => {
+                        const i = parseInt(btn.getAttribute('data-i'), 10);
+                        Swal.close();
+                        this.addToCartQty(matches[i], qty);
+                        Swal.fire({ toast: true, position: 'top-end', icon: 'success', title: `🎤 ${matches[i].Nama_Camilan} ×${qty}`, showConfirmButton: false, timer: 1600 });
+                    });
+                });
+            }
+        });
+    },
+
+    // Tambah produk ke keranjang dengan jumlah tertentu (dipakai input suara)
+    addToCartQty: function(product, qty) {
+        qty = Math.max(1, parseInt(qty, 10) || 1);
+        const existing = this.state.cart.find(x => {
+            if (product.Barcode_ID && product.Barcode_ID.toString().trim() !== "") {
+                return x.Barcode_ID && compareBarcode(x.Barcode_ID, product.Barcode_ID);
+            }
+            return x.Nama_Camilan === product.Nama_Camilan;
+        });
+        if (existing) { existing.qty = (parseInt(existing.qty, 10) || 0) + qty; }
+        else { this.state.cart.push({ ...product, qty: qty, editPrice: parseInt(product.Harga, 10) || 0 }); }
+        this.updateCartUI();
+        const cartContainer = document.getElementById('cartItems');
+        if (cartContainer) setTimeout(() => { cartContainer.scrollTop = cartContainer.scrollHeight; }, 50);
     },
 
      addToCart: function(product, forceOverride) {
