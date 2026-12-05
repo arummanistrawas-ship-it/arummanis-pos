@@ -91,6 +91,11 @@
                         <i class="fas fa-bus"></i>
                         <h3>Mitra Travel</h3>
                     </div>
+                    <div class="dash-card" onclick="app.navigate('lowstock')">
+                        <i class="fas fa-triangle-exclamation"></i>
+                        <h3>Stok Habis</h3>
+                        <span id="lowStockBadge" class="badge-count hidden">0</span>
+                    </div>
                     <div class="dash-card full-width" onclick="app.navigate('settings')">
                         <i class="fas fa-cog"></i>
                         <h3>Pengaturan</h3>
@@ -284,6 +289,20 @@
                     </div>
                     <input type="text" id="searchProductInput" class="input-full mb-1" placeholder="Cari Produk...">
                     <div class="product-list" id="productManageList">
+                        <!-- Injected by JS -->
+                    </div>
+                </div>
+            </section>
+
+            <!-- STOK HABIS / MENIPIS -->
+            <section id="view-lowstock" class="view hidden">
+                <div class="card">
+                    <div id="lowStockTabs" style="display:flex; gap:8px; margin-bottom:12px;">
+                        <button class="btn btn-sm btn-primary" data-ls="habis" onclick="app.setLowStockFilter('habis')" style="flex:1;">Habis (0)</button>
+                        <button class="btn btn-sm btn-secondary" data-ls="menipis" onclick="app.setLowStockFilter('menipis')" style="flex:1;">Menipis (&le;5)</button>
+                    </div>
+                    <input type="text" id="searchLowStock" class="input-full mb-1" placeholder="Cari produk...">
+                    <div class="product-list" id="lowStockList">
                         <!-- Injected by JS -->
                     </div>
                 </div>

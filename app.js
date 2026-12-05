@@ -334,6 +334,7 @@ const app = {
         this.bindEvents();
         this.preloadBluetoothDevice(); // Preload paired bluetooth devices di background
         this.updateSavedBadge();
+        this.updateLowStockBadge();
         
         // Baca view dari hash URL untuk mendukung refresh halaman langsung ke menu aktif
         const initialView = window.location.hash ? window.location.hash.substring(1) : 'dashboard';
@@ -495,6 +496,7 @@ const app = {
         if (viewId === 'dashboard') {
             titleEl.textContent = 'Menu Utama';
             backBtn.classList.add('hidden');
+            this.updateLowStockBadge();
         } else {
             backBtn.classList.remove('hidden');
             if(viewId === 'pos') { 
@@ -518,6 +520,7 @@ const app = {
             if(viewId === 'history') { titleEl.textContent = 'Histori Transaksi'; this.renderTransactionList('all', 'transactionListContainer', 'searchTransaction'); this.refreshTransactionsFromServer(); }
             if(viewId === 'debt') { titleEl.textContent = 'Belum Lunas (Kasbon)'; this.renderTransactionList('Kasbon', 'debtListContainer', 'searchDebt'); this.refreshTransactionsFromServer(); }
             if(viewId === 'products') { titleEl.textContent = 'Manajemen Produk'; this.renderProductList(); this.refreshProductsFromServer(); }
+            if(viewId === 'lowstock') { titleEl.textContent = 'Stok Habis'; this.renderLowStock(); this.refreshProductsFromServer(); }
             if(viewId === 'settings') { titleEl.textContent = 'Pengaturan'; this.showSettingsForm(); }
             if(viewId === 'saved') { titleEl.textContent = 'Transaksi Tersimpan'; this.renderSavedTransactions(); }
             if(viewId === 'reports') { titleEl.textContent = 'Laporan Keuangan'; this.initReports(); this.refreshTransactionsFromServer(); }
@@ -3464,6 +3467,90 @@ const app = {
         document.getElementById('searchProductInput').oninput = () => this.renderProductList();
     },
 
+    // ===== Stok Habis / Menipis =====
+    _lowStockThreshold: 5,
+    _lowStockFilter: 'habis',
+
+    _stokOf: function(p) { return parseInt(p.Stok, 10) || 0; },
+
+    updateLowStockBadge: function() {
+        const badge = document.getElementById('lowStockBadge');
+        if (!badge) return;
+        const count = (this.state.products || []).filter(p => this._stokOf(p) <= 0).length;
+        badge.textContent = count;
+        badge.classList.toggle('hidden', count <= 0);
+    },
+
+    setLowStockFilter: function(mode) {
+        this._lowStockFilter = (mode === 'menipis') ? 'menipis' : 'habis';
+        document.querySelectorAll('#lowStockTabs button').forEach(b => {
+            const active = b.getAttribute('data-ls') === this._lowStockFilter;
+            b.classList.toggle('btn-primary', active);
+            b.classList.toggle('btn-secondary', !active);
+        });
+        this.renderLowStock();
+    },
+
+    renderLowStock: function() {
+        const container = document.getElementById('lowStockList');
+        if (!container) return;
+        const searchEl = document.getElementById('searchLowStock');
+        const term = (searchEl ? searchEl.value : '').toLowerCase().trim();
+        const th = this._lowStockThreshold;
+        const mode = this._lowStockFilter || 'habis';
+
+        // sinkronkan tombol tab aktif
+        document.querySelectorAll('#lowStockTabs button').forEach(b => {
+            const active = b.getAttribute('data-ls') === mode;
+            b.classList.toggle('btn-primary', active);
+            b.classList.toggle('btn-secondary', !active);
+        });
+
+        // kumpulkan indeks produk sesuai filter
+        let rows = this.state.products.map((p, idx) => ({ p: p, idx: idx, stok: this._stokOf(p) }));
+        rows = rows.filter(r => mode === 'menipis' ? (r.stok > 0 && r.stok <= th) : (r.stok <= 0));
+        if (term) rows = rows.filter(r =>
+            ((r.p.Nama_Camilan || '').toLowerCase().includes(term)) ||
+            ((r.p.Barcode_ID || '').toLowerCase().includes(term))
+        );
+        rows.sort((a, b) => a.stok - b.stok || (a.p.Nama_Camilan || '').localeCompare(b.p.Nama_Camilan || ''));
+
+        if (!rows.length) {
+            container.innerHTML = `<div class="text-center mt-1" style="color:#64748b;">${mode === 'menipis' ? 'Tidak ada produk yang menipis. 👍' : 'Semua produk masih ada stok. 👍'}</div>`;
+            if (searchEl) searchEl.oninput = () => this.renderLowStock();
+            return;
+        }
+
+        container.innerHTML = rows.map(r => {
+            const habis = r.stok <= 0;
+            const badge = habis
+                ? `<span class="status-badge bg-danger">HABIS (${r.stok})</span>`
+                : `<span class="status-badge bg-warning">Sisa ${r.stok}</span>`;
+            return `
+                <div class="list-item">
+                    <div class="list-item-header">
+                        <strong>${r.p.Nama_Camilan || '(Tanpa Nama)'}</strong>
+                        ${badge}
+                    </div>
+                    <div>Barcode: ${r.p.Barcode_ID || '<i style="color:#999">— kosong —</i>'}</div>
+                    <div>Harga Jual: ${formatRupiah(r.p.Harga)}</div>
+                    <div class="action-buttons mt-1">
+                        <button onclick="app.restockFromLowStock(${r.idx})" class="btn btn-sm btn-warning"><i class="fas fa-boxes"></i> Restok</button>
+                        <button onclick="app.showProductForm(${r.idx})" class="btn btn-sm btn-secondary"><i class="fas fa-edit"></i> Edit</button>
+                    </div>
+                </div>`;
+        }).join('');
+
+        if (searchEl) searchEl.oninput = () => this.renderLowStock();
+    },
+
+    restockFromLowStock: function(idx) {
+        const p = this.state.products[idx];
+        if (!p) return;
+        this.showRestockForm();
+        this.selectRestockProduct(p);
+    },
+
     showProductForm: function(indexOrNull) {
         document.getElementById('productFormOverlay').classList.remove('hidden');
         const batchFields = document.getElementById('prodFormBatchFields');
@@ -3620,6 +3707,8 @@ const app = {
         this.saveData();
         this.closeRestockForm();
         this.renderProductList();
+        if (this.state.currentView === 'lowstock') this.renderLowStock();
+        this.updateLowStockBadge();
         this.syncData();
         Swal.fire('Berhasil', 'Stok baru berhasil ditambahkan!', 'success');
     },
@@ -4117,6 +4206,8 @@ const app = {
                 // Perbarui tampilan jika sedang di halaman Manajemen Produk atau Transaksi
                 if (this.state.currentView === 'products' && typeof this.renderProductList === 'function') {
                     this.renderProductList();
+                } else if (this.state.currentView === 'lowstock' && typeof this.renderLowStock === 'function') {
+                    this.renderLowStock();
                 } else if (this.state.currentView === 'pos') {
                     const manualInput = document.getElementById('manualBarcode');
                     const term = manualInput ? manualInput.value.trim().toLowerCase() : '';
@@ -4124,6 +4215,7 @@ const app = {
                         this.renderSearchSuggestions(term);
                     }
                 }
+                this.updateLowStockBadge();
                 console.log('Stok & daftar produk berhasil disinkronkan dari server:', mergedProducts.length);
             }
         } catch (e) {
