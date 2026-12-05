@@ -236,6 +236,55 @@ function _voiceExtractQty(tokens) {
     return { qty: 1, nameTokens: tokens };
 }
 
+// Normalisasi dasar: huruf kecil, buang aksen & simbol, rapikan spasi
+function _voiceNorm(s) {
+    return (s || '').toString().toLowerCase()
+        .normalize('NFD').replace(/[̀-ͯ]/g, '')
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ').trim();
+}
+// Kunci fonetik longgar: satukan bunyi yang sering tertukar oleh mesin suara ID
+// (c/k/q, f/p/v, z/s, sy/sh, ch, kh, ph, huruf ganda, gugus vokal → 'a')
+function _voicePhon(w) {
+    let x = (w || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (!x) return '';
+    x = x.replace(/ch/g, 'c').replace(/sy/g, 's').replace(/sh/g, 's').replace(/kh/g, 'k').replace(/ph/g, 'f').replace(/ng/g, 'n');
+    x = x.replace(/c/g, 'k').replace(/q/g, 'k').replace(/x/g, 'ks');
+    x = x.replace(/v/g, 'f').replace(/f/g, 'p').replace(/z/g, 's').replace(/w/g, 'u').replace(/j/g, 'y');
+    x = x.replace(/(.)\1+/g, '$1');     // huruf ganda → tunggal
+    x = x.replace(/[aeiou]+/g, 'a');    // semua gugus vokal → 'a'
+    return x;
+}
+// Jarak edit (Levenshtein) untuk toleransi salah-eja ringan
+function _voiceLev(a, b) {
+    a = a || ''; b = b || '';
+    const m = a.length, n = b.length;
+    if (!m) return n; if (!n) return m;
+    let prev = new Array(n + 1); for (let j = 0; j <= n; j++) prev[j] = j;
+    for (let i = 1; i <= m; i++) {
+        let cur = [i];
+        for (let j = 1; j <= n; j++) {
+            const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+            cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
+        }
+        prev = cur;
+    }
+    return prev[n];
+}
+// Dua kata dianggap mirip bila sama persis secara fonetik, saling memuat, atau jarak edit kecil
+function _voiceWordLike(a, b) {
+    if (!a || !b) return false;
+    if (a === b) return true;
+    const pa = _voicePhon(a), pb = _voicePhon(b);
+    if (pa && pb) {
+        if (pa === pb) return true;
+        // containment hanya untuk kunci cukup panjang → cegah "ban" cocok ke "banana"
+        if (Math.min(pa.length, pb.length) >= 4 && (pa.includes(pb) || pb.includes(pa))) return true;
+    }
+    const d = _voiceLev(a, b), L = Math.max(a.length, b.length);
+    return (L >= 4 && d <= 1) || (L >= 7 && d <= 2);
+}
+
 const app = {
     state: {
         products: [],
@@ -818,37 +867,60 @@ const app = {
         return { qty: qty, nameText: nameTokens.join(' ') };
     },
 
-    // Cari produk cocok dari teks nama (bertingkat: persis → mengandung → tumpang-tindih kata)
+    // Cari produk cocok dari teks nama. Return { list, confident }.
+    // Tingkat: persis → mengandung → semua kata ada → FONETIK/salah-eja (confident=false → minta konfirmasi)
     findVoiceMatches: function(nameText) {
-        const q = (nameText || '').toLowerCase().trim();
-        if (!q) return [];
+        const q = _voiceNorm(nameText);
+        if (!q) return { list: [], confident: false };
         const products = this.state.products || [];
-        const exact = products.filter(p => (p.Nama_Camilan || '').toLowerCase().trim() === q);
-        if (exact.length) return exact;
-        const contains = products.filter(p => matchProductSearch(p, q));
-        if (contains.length) return contains;
-        const words = q.split(/\s+/).filter(w => w.length >= 3);
+
+        // 1. Persis
+        let m = products.filter(p => _voiceNorm(p.Nama_Camilan) === q);
+        if (m.length) return { list: m, confident: true };
+
+        // 2. Pencocokan pintar bawaan (mengandung / multi-kata / barcode)
+        m = products.filter(p => matchProductSearch(p, q));
+        if (m.length) return { list: m, confident: true };
+
+        // 3. Semua kata ucapan muncul di nama produk (ter-normalisasi)
+        const words = q.split(' ').filter(w => w.length >= 2);
+        if (words.length) {
+            m = products.filter(p => {
+                const n = _voiceNorm(p.Nama_Camilan);
+                return words.every(w => n.includes(w));
+            });
+            if (m.length) return { list: m, confident: true };
+        }
+
+        // 4. FONETIK + toleransi salah-eja (confidence rendah → lewat dialog konfirmasi)
         if (words.length) {
             const scored = products.map(p => {
-                const name = (p.Nama_Camilan || '').toLowerCase();
-                let score = 0; words.forEach(w => { if (name.includes(w)) score++; });
+                const nTokens = _voiceNorm(p.Nama_Camilan).split(' ').filter(Boolean);
+                let score = 0;
+                words.forEach(w => { if (nTokens.some(nt => _voiceWordLike(w, nt))) score++; });
                 return { p: p, score: score };
             }).filter(x => x.score > 0).sort((a, b) => b.score - a.score);
             if (scored.length) {
                 const top = scored[0].score;
-                return scored.filter(x => x.score === top).map(x => x.p);
+                const list = scored.filter(x => x.score === top).map(x => x.p);
+                return { list: list, confident: false };
             }
         }
-        return [];
+        return { list: [], confident: false };
     },
 
     handleVoiceResult: function(alts) {
-        let parsed = null, matches = [], heard = alts[0] || '';
+        let parsed = null, matches = [], heard = alts[0] || '', confident = false;
+        // Coba tiap alternatif transkrip; utamakan yang confident, simpan fuzzy sbg cadangan
+        let fallback = null;
         for (const raw of alts) {
             const pc = this.parseVoiceCommand(raw);
-            const m = this.findVoiceMatches(pc.nameText);
-            if (m.length) { parsed = pc; matches = m; heard = raw; break; }
+            const r = this.findVoiceMatches(pc.nameText);
+            if (!r.list.length) continue;
+            if (r.confident) { parsed = pc; matches = r.list; heard = raw; confident = true; break; }
+            if (!fallback) fallback = { pc: pc, list: r.list, raw: raw };
         }
+        if (!matches.length && fallback) { parsed = fallback.pc; matches = fallback.list; heard = fallback.raw; confident = false; }
 
         if (!matches.length) {
             // Opsi B: isi kolom pencarian dengan teks terdengar, lanjut ketik/cari manual
@@ -864,7 +936,8 @@ const app = {
             return;
         }
 
-        if (matches.length === 1) {
+        // 1 cocok & yakin → langsung masuk. Kalau fuzzy (tidak yakin) → minta konfirmasi lewat dialog.
+        if (matches.length === 1 && confident) {
             this.addToCartQty(matches[0], parsed.qty);
             Swal.fire({ toast: true, position: 'top-end', icon: 'success', title: `🎤 ${matches[0].Nama_Camilan} ×${parsed.qty}`, showConfirmButton: false, timer: 1800 });
             return;
