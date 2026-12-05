@@ -597,8 +597,6 @@ const app = {
         document.getElementById('toggleCameraBtn').addEventListener('click', () => this.toggleScanner());
         document.getElementById('addManualBtn').addEventListener('click', () => this.handleManualAdd());
         this.initVoice();
-        const ocrBtn = document.getElementById('ocrAddBtn');
-        if (ocrBtn) ocrBtn.addEventListener('click', () => this.scanNameOCR());
 
         const manualInput = document.getElementById('manualBarcode');
         const suggestionsBox = document.getElementById('searchSuggestions');
@@ -947,16 +945,14 @@ const app = {
         this.showVoiceChooser(matches, parsed.qty, heard);
     },
 
-    showVoiceChooser: function(matches, qty, heard, src) {
-        const ctxLabel = (src && src.ctx) || 'Terdengar';
-        const icon = (src && src.icon) || '🎤';
+    showVoiceChooser: function(matches, qty, heard) {
         const opts = matches.slice(0, 6).map((p, i) =>
             `<button class="swal-voice-opt" data-i="${i}" style="display:block;width:100%;text-align:left;margin:5px 0;padding:10px 12px;border:1px solid #e2e8f0;border-radius:8px;background:#fff;cursor:pointer;">
                 <b>${p.Nama_Camilan}</b><br><span style="color:#64748b;font-size:0.82rem;">Stok: ${p.Stok} · ${formatRupiah(p.Harga)}</span>
             </button>`).join('');
         Swal.fire({
             title: `Pilih produk ×${qty}`,
-            html: `<div style="font-size:0.8rem;color:#64748b;margin-bottom:8px;">${ctxLabel}: "${heard}"</div>${opts}`,
+            html: `<div style="font-size:0.8rem;color:#64748b;margin-bottom:8px;">Terdengar: "${heard}"</div>${opts}`,
             showConfirmButton: false,
             showCancelButton: true,
             cancelButtonText: 'Batal',
@@ -966,7 +962,7 @@ const app = {
                         const i = parseInt(btn.getAttribute('data-i'), 10);
                         Swal.close();
                         this.addToCartQty(matches[i], qty);
-                        Swal.fire({ toast: true, position: 'top-end', icon: 'success', title: `${icon} ${matches[i].Nama_Camilan} ×${qty}`, showConfirmButton: false, timer: 1600 });
+                        Swal.fire({ toast: true, position: 'top-end', icon: 'success', title: `🎤 ${matches[i].Nama_Camilan} ×${qty}`, showConfirmButton: false, timer: 1600 });
                     });
                 });
             }
@@ -989,104 +985,6 @@ const app = {
         if (cartContainer) setTimeout(() => { cartContainer.scrollTop = cartContainer.scrollHeight; }, 50);
     },
 
-    // ===== Scan Nama via OCR: baca tulisan di kemasan → cocokkan ke katalog =====
-    // Cocokkan teks OCR (acakadut, banyak kata) ke produk: skor = berapa kata nama produk yang muncul
-    findProductsByOcr: function(ocrText) {
-        const norm = _voiceNorm(ocrText);
-        if (!norm) return [];
-        const ocrWords = Array.from(new Set(norm.split(' ').filter(w => w.length >= 2)));
-        if (!ocrWords.length) return [];
-        // kata umum di kemasan yang harus diabaikan agar tak salah cocok
-        const stop = new Set(['dengan', 'rasa', 'isi', 'netto', 'net', 'berat', 'gram', 'gr', 'kemasan', 'produk', 'makanan', 'ringan', 'camilan', 'snack', 'keripik', 'kerupuk', 'original', 'premium', 'enak', 'gurih', 'manis', 'pedas', 'halal', 'the', 'and', 'dan', 'khas', 'oleh', 'asli', 'super', 'spesial', 'special']);
-        const isJunk = (w) => (!w || w.length < 3 || /^\d+$/.test(w) || /^\d+\s*(g|gr|gram|ml|kg|mg|l)$/.test(w) || stop.has(w));
-
-        const scored = this.state.products.map(p => {
-            const nameWords = _voiceNorm(p.Nama_Camilan).split(' ').filter(w => !isJunk(w));
-            const sig = nameWords.length ? nameWords : _voiceNorm(p.Nama_Camilan).split(' ').filter(Boolean);
-            if (!sig.length) return { p: p, score: 0, frac: 0 };
-            let score = 0;
-            sig.forEach(nw => { if (ocrWords.some(ow => _voiceWordLike(nw, ow))) score++; });
-            return { p: p, score: score, frac: score / sig.length };
-        }).filter(x => x.score >= 1 && (x.score >= 2 || x.frac >= 0.5));
-
-        scored.sort((a, b) => (b.score - a.score) || (b.frac - a.frac));
-        return scored.slice(0, 6).map(x => x.p);
-    },
-
-    // Buka kamera untuk memotret kemasan lalu OCR
-    scanNameOCR: function() {
-        if (this.state.isScannerRunning) this.stopScanner(); // bebaskan kamera dari scanner barcode
-        if (typeof Tesseract === 'undefined') {
-            if (!navigator.onLine) { Swal.fire('Perlu Internet', 'Mesin OCR perlu diunduh dulu (sekali) lewat internet. Coba lagi saat online.', 'info'); return; }
-            Swal.fire({ toast: true, position: 'top-end', icon: 'info', title: 'Menyiapkan OCR…', showConfirmButton: false, timer: 1500 });
-        }
-        const self = this;
-        Swal.fire({
-            title: 'Arahkan ke nama produk',
-            html: `
-                <div style="position:relative;width:100%;max-width:360px;margin:0 auto;">
-                    <video id="ocrVideo" playsinline autoplay muted style="width:100%;border-radius:10px;background:#000;"></video>
-                    <div style="position:absolute;inset:18% 8% auto 8%;height:34%;border:2px dashed #fff;border-radius:8px;box-shadow:0 0 0 999px rgba(0,0,0,0.25);"></div>
-                </div>
-                <p style="font-size:0.8rem;color:#64748b;margin-top:10px;">Pas-kan tulisan nama di dalam kotak, lalu tekan Jepret. Pastikan terang & tidak buram.</p>`,
-            showCancelButton: true,
-            confirmButtonText: '📷 Jepret',
-            cancelButtonText: 'Batal',
-            didOpen: () => {
-                const video = document.getElementById('ocrVideo');
-                navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false })
-                    .then(stream => { self._ocrStream = stream; video.srcObject = stream; })
-                    .catch(() => {
-                        navigator.mediaDevices.getUserMedia({ video: true, audio: false })
-                            .then(stream => { self._ocrStream = stream; video.srcObject = stream; })
-                            .catch(() => { Swal.close(); Swal.fire('Error', 'Gagal menyalakan kamera. Pastikan izin kamera diberikan.', 'error'); });
-                    });
-            },
-            willClose: () => { self._stopOcrCamera(); }
-        }).then(res => {
-            if (res.isConfirmed) {
-                const video = document.getElementById('ocrVideo');
-                let canvas = null;
-                if (video && video.videoWidth) {
-                    const vw = video.videoWidth, vh = video.videoHeight;
-                    // ambil pita tengah (sesuai kotak panduan) untuk kurangi teks yang tak perlu
-                    const cx = Math.floor(vw * 0.08), cw = Math.floor(vw * 0.84);
-                    const cy = Math.floor(vh * 0.18), ch = Math.floor(vh * 0.34);
-                    canvas = document.createElement('canvas');
-                    canvas.width = cw; canvas.height = ch;
-                    canvas.getContext('2d').drawImage(video, cx, cy, cw, ch, 0, 0, cw, ch);
-                }
-                this._stopOcrCamera();
-                if (canvas) this._ocrRecognize(canvas);
-            }
-        });
-    },
-
-    _stopOcrCamera: function() {
-        if (this._ocrStream) { try { this._ocrStream.getTracks().forEach(t => t.stop()); } catch (e) {} this._ocrStream = null; }
-    },
-
-    _ocrRecognize: function(canvas) {
-        Swal.fire({ title: 'Membaca tulisan…', html: 'Sebentar ya, mengenali teks kemasan.', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
-        const finish = (text) => {
-            const matches = this.findProductsByOcr(text || '');
-            const snippet = _voiceNorm(text || '').split(' ').slice(0, 6).join(' ');
-            if (!matches.length) {
-                const manualInput = document.getElementById('manualBarcode');
-                if (manualInput && snippet) { manualInput.value = snippet; manualInput.focus(); this.renderSearchSuggestions(snippet.toLowerCase()); }
-                Swal.fire({ toast: true, position: 'top-end', icon: 'info', title: snippet ? `Terbaca: "${snippet}" — tak cocok, cari manual` : 'Tulisan tak terbaca, coba lagi', showConfirmButton: false, timer: 3500 });
-                return;
-            }
-            Swal.close();
-            this.showVoiceChooser(matches, 1, snippet, { ctx: 'Terbaca', icon: '📷' });
-        };
-        const engine = (typeof Tesseract !== 'undefined')
-            ? Tesseract.recognize(canvas, 'ind+eng')
-            : Promise.reject(new Error('no-tesseract'));
-        engine.then(r => finish(r && r.data ? r.data.text : '')).catch(() => {
-            Swal.fire({ toast: true, position: 'top-end', icon: 'error', title: 'OCR gagal. Coba lagi atau ketik manual.', showConfirmButton: false, timer: 2800 });
-        });
-    },
 
      addToCart: function(product, forceOverride) {
         // Cek ketersediaan stok sebelum menambahkan ke keranjang
