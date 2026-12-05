@@ -420,6 +420,9 @@ const app = {
                 container.classList.remove('pos-active');
             }
         }
+
+        // Matikan input suara saat meninggalkan layar kasir
+        if (viewId !== 'pos' && this._voiceActive) { this.stopVoice(); }
         
         const view = document.getElementById(`view-${viewId}`);
         if(!view) {
@@ -718,44 +721,89 @@ const app = {
         btn.addEventListener('click', () => this.startVoice());
     },
 
+    // Toggle: tap sekali untuk NYALA (dengar terus), tap lagi untuk MATI
     startVoice: function() {
         const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
         if (!SR) { Swal.fire('Tidak Didukung', 'Browser ini tidak mendukung input suara. Gunakan Chrome di Android.', 'warning'); return; }
+        if (this._voiceActive) { this.stopVoice(); return; } // sedang nyala → matikan
         if (!navigator.onLine) {
             Swal.fire({ toast: true, position: 'top-end', icon: 'warning', title: 'Input suara perlu internet. Ketik manual saja.', showConfirmButton: false, timer: 2500 });
             return;
         }
-        if (this._voiceRunning) { try { this._voiceRec && this._voiceRec.stop(); } catch (e) {} return; }
+        this._voiceActive = true;              // niat user: terus mendengarkan
+        this._voiceSetButton(true);
+        this._launchRecognizer();
+    },
 
+    stopVoice: function() {
+        this._voiceActive = false;
+        if (this._voiceRestartTimer) { clearTimeout(this._voiceRestartTimer); this._voiceRestartTimer = null; }
+        try { if (this._voiceRec) { this._voiceRec.onend = null; this._voiceRec.stop(); } } catch (e) {}
+        this._voiceRec = null;
+        this._voiceRunning = false;
+        this._voiceSetButton(false);
+    },
+
+    _voiceSetButton: function(on) {
         const btn = document.getElementById('voiceAddBtn');
+        if (!btn) return;
+        if (on) {
+            btn.classList.add('btn-primary'); btn.classList.remove('btn-secondary');
+            btn.innerHTML = '<i class="fas fa-circle" style="color:#fff;animation:pulse 1s infinite;"></i>';
+            btn.title = 'Mendengarkan… tap untuk berhenti';
+        } else {
+            btn.classList.remove('btn-primary'); btn.classList.add('btn-secondary');
+            btn.innerHTML = '<i class="fas fa-microphone"></i>';
+            btn.title = 'Tambah item dengan suara';
+        }
+    },
+
+    // Buat & jalankan satu sesi pengenalan; auto-dijalankan ulang selama _voiceActive
+    _launchRecognizer: function() {
+        const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SR || !this._voiceActive) return;
         const rec = new SR();
         rec.lang = 'id-ID';
         rec.interimResults = false;
         rec.maxAlternatives = 4;
-        rec.continuous = false;
+        rec.continuous = true;         // dengar beberapa ucapan dalam satu sesi
         this._voiceRec = rec;
         this._voiceRunning = true;
-        if (btn) { btn.classList.add('btn-primary'); btn.classList.remove('btn-secondary'); btn.innerHTML = '<i class="fas fa-circle" style="color:#fff;animation:pulse 1s infinite;"></i>'; }
 
         rec.onresult = (e) => {
-            const alts = [];
-            const res = e.results[0];
-            for (let i = 0; i < res.length; i++) { if (res[i] && res[i].transcript) alts.push(res[i].transcript); }
-            if (alts.length) this.handleVoiceResult(alts);
+            // Proses hanya hasil final yang baru (dukung continuous)
+            for (let i = e.resultIndex; i < e.results.length; i++) {
+                const res = e.results[i];
+                if (!res || !res.isFinal) continue;
+                const alts = [];
+                for (let j = 0; j < res.length; j++) { if (res[j] && res[j].transcript) alts.push(res[j].transcript); }
+                if (alts.length) this.handleVoiceResult(alts);
+            }
         };
         rec.onerror = (e) => {
-            let msg = 'Gagal menangkap suara.';
-            if (e.error === 'not-allowed' || e.error === 'service-not-allowed') msg = 'Izin mikrofon ditolak. Aktifkan izin mic di browser.';
-            else if (e.error === 'no-speech') msg = 'Tidak ada suara terdengar. Coba lagi.';
-            else if (e.error === 'network') msg = 'Input suara perlu internet.';
-            else if (e.error === 'aborted') return; // dibatalkan, diam saja
-            Swal.fire({ toast: true, position: 'top-end', icon: 'info', title: msg, showConfirmButton: false, timer: 2800 });
+            if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+                Swal.fire({ toast: true, position: 'top-end', icon: 'info', title: 'Izin mikrofon ditolak. Aktifkan izin mic di browser.', showConfirmButton: false, timer: 2800 });
+                this.stopVoice(); return;
+            }
+            if (e.error === 'network') {
+                Swal.fire({ toast: true, position: 'top-end', icon: 'info', title: 'Input suara terputus (internet).', showConfirmButton: false, timer: 2500 });
+                this.stopVoice(); return;
+            }
+            // 'no-speech' / 'aborted' / lain → biarkan onend menyalakan ulang (tanpa toast)
         };
         rec.onend = () => {
             this._voiceRunning = false;
-            if (btn) { btn.classList.remove('btn-primary'); btn.classList.add('btn-secondary'); btn.innerHTML = '<i class="fas fa-microphone"></i>'; }
+            // Chrome sering mengakhiri sesi setelah hening → nyalakan lagi bila masih aktif
+            if (this._voiceActive) {
+                this._voiceRestartTimer = setTimeout(() => this._launchRecognizer(), 250);
+            } else {
+                this._voiceSetButton(false);
+            }
         };
-        try { rec.start(); } catch (e) { this._voiceRunning = false; }
+        try { rec.start(); } catch (e) {
+            // start() bisa gagal bila sesi lama belum benar-benar berhenti → coba lagi sebentar
+            if (this._voiceActive) this._voiceRestartTimer = setTimeout(() => this._launchRecognizer(), 350);
+        }
     },
 
     // Ubah 1 transkrip jadi {qty, nameText}
